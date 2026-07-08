@@ -1,0 +1,9 @@
+# Baseline model — no epi prior, no LLM evidence
+
+defaults:
+  - base_config
+
+model_name:        "v4_baseline"
+use_epi_prior:     false
+use_llm_evidence:  false
+ckpt_name:         "best_model_v4_baseline.pt"

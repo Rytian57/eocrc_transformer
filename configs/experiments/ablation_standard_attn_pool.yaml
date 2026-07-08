@@ -1,0 +1,17 @@
+# Ablation: standard attention pool vs reverse residual
+extends: configs/aou_config.yaml
+experiment_name: ablation_standard_attention_pool
+model:
+  backbone          : "configurable"
+  temporal_encoding : "mixed_radix"
+  token_gate        : "epi_prior_v2"
+  symptom_layer     : "self_attention"
+  visit_pool        : "attention"
+  temporal_pool     : "attention"
+  classifier_head   : "mlp"
+  d_model: 256
+  n_heads: 8
+  n_layers: 4
+  dropout: 0.1
+  symptom_heads: 4
+  d_evidence: 768

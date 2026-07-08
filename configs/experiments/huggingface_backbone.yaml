@@ -1,0 +1,22 @@
+# External: ClinicalBERT backbone
+extends: configs/aou_config.yaml
+experiment_name: huggingface_clinicalbert
+external_modules:
+  - name: huggingface
+    module: models.external.huggingface
+model:
+  backbone          : "huggingface"
+  hf_model_name     : "emilyalsentzer/Bio_ClinicalBERT"
+  hf_freeze         : false
+  hf_cache_dir      : "/home/jupyter/hf_cache"
+  temporal_encoding : "mixed_radix"
+  token_gate        : "epi_prior_v2"
+  symptom_layer     : "none"
+  visit_pool        : "attention"
+  temporal_pool     : "reverse_residual"
+  classifier_head   : "mlp"
+  d_model    : 768
+  n_heads    : 12
+  n_layers   : 12
+  dropout    : 0.1
+  d_evidence : 768

@@ -1,0 +1,21 @@
+# Core ML
+torch>=2.0.0
+numpy>=1.24.0
+pandas>=1.5.0
+scikit-learn>=1.2.0
+
+# HuggingFace (for LLM evidence encoding)
+transformers>=4.35.0
+sentencepiece>=0.1.99
+accelerate>=0.24.0
+
+# Visualization
+matplotlib>=3.7.0
+seaborn>=0.12.0
+scipy>=1.10.0
+
+# Experiment config
+pyyaml>=6.0
+
+# Utilities
+tqdm>=4.65.0

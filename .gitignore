@@ -1,0 +1,49 @@
+# ── Patient data — NEVER commit ──────────────────────────────────────────────
+*.csv
+*.tsv
+*.parquet
+*.feather
+ehr.csv
+matchResult*.csv
+results_matching*.csv
+token_df*
+coattn_df*
+epi_priors.csv
+
+# ── Model checkpoints (large binary files) ───────────────────────────────────
+*.pt
+*.pth
+*.bin
+*.safetensors
+hf_cache/
+__pycache__/
+*.pyc
+
+# ── Jupyter artifacts ─────────────────────────────────────────────────────────
+.ipynb_checkpoints/
+*.ipynb_checkpoint
+
+# ── R artifacts ───────────────────────────────────────────────────────────────
+.Rhistory
+.RData
+.Ruserdata
+*.Rproj.user/
+
+# ── Results (aggregate tables OK to commit, patient-level NOT OK) ─────────────
+# Commit these (aggregate, no patient data):
+!results/q1_key_symptoms_per_window.csv
+!results/q2_temporal_heatmap.csv
+!results/q2_temporal_patterns.csv
+!results/q3_symptom_pairs_per_window.csv
+!results/model_comparison_metrics.csv
+!results/model_comparison_with_CI.csv
+!results/EOCRC_AB_comparison_full.csv
+!results/EOCRC_AB_phecode_robustness.csv
+
+# ── OS and editor artifacts ───────────────────────────────────────────────────
+.DS_Store
+.env
+*.egg-info/
+dist/
+build/
+.pytest_cache/

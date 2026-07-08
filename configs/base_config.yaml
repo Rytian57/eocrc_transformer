@@ -1,0 +1,56 @@
+# ── Environment ───────────────────────────────────────────────────────────────
+gcs_bucket: "gs://fc-secure-5ceefa16-088f-431f-af2b-3bd496247aa0"
+dataset:    "fc-aou-cdr-prod-ct.C2022Q4R13"
+local_ckpt_dir: "/home/jupyter"
+
+# ── Data pipeline ─────────────────────────────────────────────────────────────
+max_visits:           60
+max_tokens_per_visit: 64
+min_vocab_freq:       5
+train_val_split:      0.8
+random_seed:          42
+
+# Time bins — must match R epi pipeline exactly
+time_bins:
+  TIME_1D_3MO:  [1,    90]
+  TIME_3MO_1Y:  [91,   365]
+  TIME_1_2Y:    [366,  730]
+  TIME_2_3Y:    [731,  1095]
+  TIME_3_5Y:    [1096, 1825]
+  TIME_5_8Y:    [1826, 2920]
+
+# ── Model architecture ────────────────────────────────────────────────────────
+d_model:        256
+n_heads:        8
+n_layers:       4
+dropout:        0.1
+symptom_heads:  4
+d_evidence:     768      # SapBERT hidden size
+
+# ── Training ──────────────────────────────────────────────────────────────────
+batch_size:     32
+n_epochs:       5
+patience:       2        # early stopping
+learning_rate:  1e-4
+weight_decay:   0.05
+
+# ── Epi prior ─────────────────────────────────────────────────────────────────
+epi_results_file:   "results_matchingA.csv"
+fdr_threshold:      0.05
+min_n_case_prior:   5    # minimum cell size to use as a prior
+
+# ── LLM evidence encoder ──────────────────────────────────────────────────────
+llm_model_name: "cambridgeltl/SapBERT-from-PubMedBERT-fulltext"
+llm_freeze:     true
+llm_max_len:    128
+
+# ── Extraction ────────────────────────────────────────────────────────────────
+min_patients_q1:    5
+min_occurrences_q1: 10
+top_n_q1:           10
+top_n_q2:           25
+top_n_q3:           10
+
+# ── Bootstrap metrics ─────────────────────────────────────────────────────────
+n_bootstrap:    2000
+bootstrap_seed: 42

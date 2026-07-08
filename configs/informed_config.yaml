@@ -1,0 +1,10 @@
+# Clinically-informed model — inherits all base settings
+# Only overrides what is different
+
+defaults:
+  - base_config
+
+model_name:        "v4_informed"
+use_epi_prior:     true
+use_llm_evidence:  true
+ckpt_name:         "best_model_v4_informed.pt"
