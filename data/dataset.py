@@ -1,14 +1,17 @@
 """
-Dataset utilities: time bucket assignment, CRC code filtering,
-and sample list construction from ehr_out DataFrame.
+Dataset utilities.
+
+Two modes:
+  case_control : binary label (caco 0/1), pre-diagnostic window only
+  full_ehr     : all EHR records, no label required, for pre-training
+                 or unsupervised trajectory analysis
 """
 
 import numpy as np
 import pandas as pd
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional
 
-
-# ── Time bucket boundaries — must match R epi pipeline exactly ───────────────
+# Time bin boundaries — match R epi pipeline exactly
 TIME_BUCKET_ORDER = [
     'TIME_1D_3MO', 'TIME_3MO_1Y', 'TIME_1_2Y',
     'TIME_2_3Y',   'TIME_3_5Y',   'TIME_5_8Y',
@@ -17,18 +20,9 @@ TIME_BUCKET_ORDER = [
 
 def make_time_bucket(days: float) -> str:
     """
-    Assign a pre-diagnostic time window label to a days_to_index value.
-
-    Boundaries match R Matching A pipeline (bin_order):
-        1d-3mo : 1    to 90   days  -> TIME_1D_3MO
-        3mo-1y : 91   to 365  days  -> TIME_3MO_1Y
-        1-2y   : 366  to 730  days  -> TIME_1_2Y
-        2-3y   : 731  to 1095 days  -> TIME_2_3Y
-        3-5y   : 1096 to 1825 days  -> TIME_3_5Y
-        5-8y   : 1826 to 2920 days  -> TIME_5_8Y
-
-    Day 0 is excluded (index date itself).
-    Records beyond 8 years -> TIME_GT8Y (excluded from analysis).
+    Assign pre-diagnostic time bucket.
+    days = (index_date - visit_date).days  → positive = before diagnosis.
+    Day 0 excluded. Records beyond 8y → TIME_GT8Y.
     """
     if pd.isna(days):    return 'TIME_UNKNOWN'
     if days < 0:          return 'TIME_AFTER_INDEX'
@@ -42,7 +36,6 @@ def make_time_bucket(days: float) -> str:
     else:                 return 'TIME_GT8Y'
 
 
-# CRC ICD codes to exclude from symptom token lists (leakage prevention)
 _CRC_PREFIXES = [
     'ICD10CM:C18', 'ICD10CM:C19', 'ICD10CM:C20', 'ICD10CM:C21',
     'ICD9CM:153',  'ICD9CM:154',
@@ -51,47 +44,63 @@ _CRC_PREFIXES = [
 
 
 def is_crc_code(tok: str) -> bool:
-    """Return True if tok is a CRC or adenoma ICD code."""
+    """Return True if tok is a CRC/adenoma ICD code (leakage prevention)."""
     if not isinstance(tok, str):
         return False
     return any(tok.startswith(p) for p in _CRC_PREFIXES)
 
 
-def build_samples(ehr_out: pd.DataFrame) -> List[Dict[str, Any]]:
+def build_samples(ehr_out: pd.DataFrame,
+                  mode   : str = 'case_control') -> List[Dict[str, Any]]:
     """
-    Convert ehr_out DataFrame into a list of patient sample dicts.
-
-    Each sample contains:
-        person_id   : patient identifier
-        visit_tokens: list of visits, each a list of tokens
-                      (first token = time bucket label)
-        visit_meta  : list of dicts with visit-level metadata
-        label       : 1.0 = case, 0.0 = control
-        indexDate   : ISO date string of index date
+    Convert ehr_out into a list of patient sample dicts.
 
     Args:
-        ehr_out: DataFrame with columns produced by the data ingestion
-                 pipeline (visit_tokens, visit_meta, indexDate, label, etc.)
+        ehr_out : DataFrame from the data ingestion pipeline
+        mode    : 'case_control' (default) — uses indexDate and caco label
+                  'full_ehr'               — uses ALL visits, no label required,
+                                             days_to_index filled with NaN
 
     Returns:
-        List of patient sample dicts ready for DataLoader
+        List of sample dicts ready for DataLoader.
+
+    Sample dict structure:
+        person_id    : patient ID
+        visit_tokens : list of visits, each a list of tokens
+                       (first token = TIME_BUCKET label)
+        visit_meta   : list of dicts with per-visit metadata
+        label        : 1.0 / 0.0 (case_control) or 0.0 (full_ehr placeholder)
+        indexDate    : ISO date string or None
+        mode         : 'case_control' or 'full_ehr'
     """
+    assert mode in ('case_control', 'full_ehr'), \
+        f"mode must be 'case_control' or 'full_ehr', got '{mode}'"
+
     samples = []
 
     for _, row in ehr_out.iterrows():
         person_id  = row['person_id']
-        label      = float(row['label'])
-        index_date = row['indexDate']
+        index_date = row.get('indexDate', pd.NaT)
+        if pd.isna(index_date):
+            index_date = None
+
+        # Label
+        if mode == 'case_control':
+            label = float(row['label'])
+        else:
+            label = 0.0   # placeholder — not used in full_ehr training
+
         visit_dates  = row['visit_dates']
         visit_tokens = row['visit_tokens']
 
-        visit_dates_meta              = row['visit_dates_meta']
-        visit_token_list              = row['visit_token_list']
-        visit_source_concept_names    = row['visit_source_concept_names']
-        visit_condition_source_values = row['visit_condition_source_values']
-        visit_phecodes                = row['visit_phecodes']
-        visit_phedescriptions         = row['visit_phedescriptions']
-        visit_phegroups               = row['visit_phegroups']
+        # Metadata columns (may not exist in all pipelines)
+        visit_dates_meta              = row.get('visit_dates_meta', [])
+        visit_token_list              = row.get('visit_token_list', [])
+        visit_source_concept_names    = row.get('visit_source_concept_names', [])
+        visit_condition_source_values = row.get('visit_condition_source_values', [])
+        visit_phecodes                = row.get('visit_phecodes', [])
+        visit_phedescriptions         = row.get('visit_phedescriptions', [])
+        visit_phegroups               = row.get('visit_phegroups', [])
 
         new_visit_tokens = []
         new_visit_meta   = []
@@ -101,20 +110,22 @@ def build_samples(ehr_out: pd.DataFrame) -> List[Dict[str, Any]]:
             toks     = visit_tokens[i]
             visit_dt = pd.to_datetime(dt_str, errors='coerce')
 
-            if pd.isna(index_date) or pd.isna(visit_dt):
-                days_to_index = np.nan
-                time_tok      = 'TIME_UNKNOWN'
-            else:
+            if mode == 'case_control' and index_date is not None \
+                    and not pd.isna(visit_dt):
                 days_to_index = (index_date - visit_dt).days
                 time_tok      = make_time_bucket(days_to_index)
+            else:
+                # full_ehr mode: no relative timing, use calendar year instead
+                days_to_index = np.nan
+                time_tok      = 'TIME_UNKNOWN'
 
-            # Build per-token metadata for this visit
+            # Per-token metadata
             token_meta = {}
             if i < len(visit_token_list):
                 for j, tok in enumerate(visit_token_list[i]):
                     if tok not in token_meta:
-                        def _get(lst, j):
-                            return lst[j] if j < len(lst) else 'UNK'
+                        def _get(lst, j, default='UNK'):
+                            return lst[j] if j < len(lst) else default
                         token_meta[tok] = {
                             'source_concept_name'   : _get(visit_source_concept_names[i],    j),
                             'condition_source_value': _get(visit_condition_source_values[i],  j),
@@ -136,8 +147,10 @@ def build_samples(ehr_out: pd.DataFrame) -> List[Dict[str, Any]]:
             'visit_tokens': new_visit_tokens,
             'visit_meta'  : new_visit_meta,
             'label'       : label,
-            'indexDate'   : (None if pd.isna(index_date)
-                             else index_date.date().isoformat()),
+            'indexDate'   : (None if index_date is None
+                             else index_date.date().isoformat()
+                             if hasattr(index_date, 'date') else str(index_date)),
+            'mode'        : mode,
         })
 
     return samples

@@ -1,9 +1,9 @@
 """
 Collate functions for DataLoader.
 
-collate_fn_v3        : builds x, visit_mask, days_matrix,
-                       prior_scalar, prior_evidence tensors
-build_evidence_tensor: constructs the LLM evidence matrix per batch
+collate_fn_v3 : full V4 collate — produces 9-item batch including
+                prior_scalar and prior_evidence tensors.
+                Works with empty dicts (pure transformer mode).
 """
 
 import torch
@@ -12,35 +12,25 @@ from typing import Dict, List, Any, Optional, Tuple
 
 
 def build_evidence_tensor(
-        raw_tokens         : List,
-        raw_visit_meta     : List,
-        epi_prior_map      : Dict,
+        raw_tokens            : List,
+        raw_visit_meta        : List,
+        epi_prior_map         : Dict,
         evidence_embedding_map: Dict,
-        d_evidence         : int,
-        max_visits         : int,
-        max_tokens_per_visit: int,
-        epi_prior_time_map : Optional[Dict] = None,
+        d_evidence            : int,
+        max_visits            : int,
+        max_tokens_per_visit  : int,
+        epi_prior_time_map    : Optional[Dict] = None,
 ) -> Tuple[torch.Tensor, torch.Tensor]:
     """
-    Build prior_scalar and prior_evidence tensors for a batch.
-
-    Args:
-        raw_tokens          : list of per-patient visit token lists
-        raw_visit_meta      : list of per-patient visit metadata
-        epi_prior_map       : {phecode -> pooled log_OR}
-        evidence_embedding_map: {phecode -> (d_evidence,) tensor}
-        d_evidence          : LLM embedding dimension
-        max_visits          : padded sequence length
-        max_tokens_per_visit: padded token count per visit
-        epi_prior_time_map  : {(phecode, time_bucket) -> log_OR} optional
-
-    Returns:
-        prior_scalar   : (B, max_visits, max_tokens_per_visit)
-        prior_evidence : (B, max_visits, max_tokens_per_visit, d_evidence)
+    Build prior_scalar (B, T, K) and prior_evidence (B, T, K, d_evidence).
+    Returns zero tensors when maps are empty (pure transformer mode).
     """
     B = len(raw_tokens)
     prior_scalar   = torch.zeros(B, max_visits, max_tokens_per_visit)
     prior_evidence = torch.zeros(B, max_visits, max_tokens_per_visit, d_evidence)
+
+    if not epi_prior_map and not evidence_embedding_map:
+        return prior_scalar, prior_evidence   # fast path for pure transformer
 
     for i, (pt, pm) in enumerate(zip(raw_tokens, raw_visit_meta)):
         start = max_visits - len(pt)
@@ -52,7 +42,7 @@ def build_evidence_tensor(
                            .get(tok, {})
                            .get('phecode', 'UNK'))
 
-                # Scalar prior: time-stratified if available, else pooled
+                # Scalar prior
                 log_or = None
                 if epi_prior_time_map:
                     log_or = epi_prior_time_map.get((ph, time_bucket))
@@ -60,7 +50,7 @@ def build_evidence_tensor(
                     log_or = epi_prior_map.get(ph, 0.0)
                 prior_scalar[i, t, k] = log_or
 
-                # LLM evidence embedding
+                # Evidence embedding
                 if ph in evidence_embedding_map:
                     prior_evidence[i, t, k] = evidence_embedding_map[ph]
 
@@ -68,22 +58,27 @@ def build_evidence_tensor(
 
 
 def collate_fn_v3(
-        batch                 : List[Dict[str, Any]],
-        vocab                 : Dict[str, int],
-        epi_prior_map         : Dict,
-        evidence_embedding_map: Dict,
-        d_evidence            : int,
-        max_visits            : int   = 60,
-        max_tokens_per_visit  : int   = 64,
-        epi_prior_time_map    : Optional[Dict] = None,
+        batch                  : List[Dict[str, Any]],
+        vocab                  : Dict[str, int],
+        epi_prior_map          : Dict,
+        evidence_embedding_map : Dict,
+        d_evidence             : int,
+        max_visits             : int   = 60,
+        max_tokens_per_visit   : int   = 64,
+        epi_prior_time_map     : Optional[Dict] = None,
 ) -> Tuple:
     """
     Collate function for V4 model.
 
-    Returns a 9-tuple:
+    Returns 9-tuple:
         x, visit_mask, labels,
         raw_tokens, raw_visit_meta, patient_ids,
         days_matrix, prior_scalar, prior_evidence
+
+    Works in both modes:
+      - Case-control : labels are 0/1
+      - Full EHR     : labels are all 0.0 (placeholder, not used for loss)
+      - Pure transformer: prior tensors are all zeros
     """
     B           = len(batch)
     labels      = torch.tensor([float(s['label']) for s in batch],
@@ -93,6 +88,8 @@ def collate_fn_v3(
     visit_mask  = torch.zeros((B, max_visits), dtype=torch.bool)
     days_matrix = torch.zeros((B, max_visits), dtype=torch.float32)
     raw_tokens, raw_visit_meta, patient_ids = [], [], []
+
+    unk = vocab.get('[UNK]', 1)
 
     for i, s in enumerate(batch):
         patient_ids.append(s.get('person_id', None))
@@ -107,7 +104,7 @@ def collate_fn_v3(
             tv.append(toks); tm.append(meta)
             visit_mask[i, t] = True
 
-            ids = [vocab.get(tok, vocab['[UNK]']) for tok in toks]
+            ids = [vocab.get(tok, unk) for tok in toks]
             if ids:
                 x[i, t, :len(ids)] = torch.tensor(ids, dtype=torch.long)
 

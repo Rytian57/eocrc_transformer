@@ -1,0 +1,26 @@
+# Pure transformer — no epi prior, no LLM evidence
+# This is your clean baseline for the current run
+experiment_name   : pure_transformer
+model:
+  backbone          : eocrc_v4
+  token_gate        : none         # no epi prior
+  temporal_encoding : mixed_radix
+  symptom_layer     : self_attention
+  visit_pool        : attention
+  temporal_pool     : reverse_residual
+  classifier_head   : mlp
+  d_model       : 256
+  n_heads       : 8
+  n_layers      : 4
+  dropout       : 0.1
+  symptom_heads : 4
+  d_evidence    : 768
+max_visits          : 60
+max_tokens_per_visit: 64
+batch_size          : 32
+n_epochs            : 5
+patience            : 2
+learning_rate       : 1e-4
+weight_decay        : 0.05
+random_seed         : 42
+train_val_split     : 0.8
