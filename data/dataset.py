@@ -50,28 +50,54 @@ def is_crc_code(tok: str) -> bool:
     return any(tok.startswith(p) for p in _CRC_PREFIXES)
 
 
+def clean_label(x) -> float:
+    """Convert caco column value to 0.0 or 1.0. Returns NaN if unrecognized."""
+    if pd.isna(x):
+        return np.nan
+    if isinstance(x, str):
+        xl = x.strip().lower()
+        if xl in ['1', 'case', 'yes', 'true']:    return 1.0
+        if xl in ['0', 'control', 'no', 'false']: return 0.0
+        return np.nan
+    try:
+        v = float(x)
+        return v if v in [0.0, 1.0] else np.nan
+    except:
+        return np.nan
+
+
 def build_samples(ehr_out: pd.DataFrame,
                   mode   : str = 'case_control') -> List[Dict[str, Any]]:
     """
-    Convert ehr_out into a list of patient sample dicts.
+    Convert ehr_out DataFrame into a list of patient sample dicts.
 
     Args:
-        ehr_out : DataFrame from the data ingestion pipeline
-        mode    : 'case_control' (default) — uses indexDate and caco label
-                  'full_ehr'               — uses ALL visits, no label required,
-                                             days_to_index filled with NaN
+        ehr_out : DataFrame from the data ingestion pipeline.
+                  Required columns (case_control):
+                      person_id, visit_dates, visit_tokens,
+                      indexDate, label (or caco)
+                  Required columns (full_ehr):
+                      person_id, visit_dates, visit_tokens
+                  Optional (enriches token_meta):
+                      visit_token_list, visit_source_concept_names,
+                      visit_condition_source_values, visit_phecodes,
+                      visit_phedescriptions, visit_phegroups
+
+        mode    : 'case_control' — uses indexDate to compute days_to_index
+                                   and time buckets; requires label column.
+                  'full_ehr'     — no indexDate needed, all visits kept,
+                                   time_bucket = TIME_UNKNOWN,
+                                   label = 0.0 placeholder (not used for loss).
 
     Returns:
-        List of sample dicts ready for DataLoader.
-
-    Sample dict structure:
-        person_id    : patient ID
-        visit_tokens : list of visits, each a list of tokens
-                       (first token = TIME_BUCKET label)
-        visit_meta   : list of dicts with per-visit metadata
-        label        : 1.0 / 0.0 (case_control) or 0.0 (full_ehr placeholder)
-        indexDate    : ISO date string or None
-        mode         : 'case_control' or 'full_ehr'
+        List of sample dicts. Each dict:
+            person_id    : patient identifier
+            visit_tokens : list[list[str]] — per-visit token lists,
+                           first token is always the TIME_BUCKET string
+            visit_meta   : list[dict] — per-visit metadata
+            label        : float (0.0 or 1.0 for case_control; 0.0 for full_ehr)
+            indexDate    : ISO date string or None
+            mode         : 'case_control' or 'full_ehr'
     """
     assert mode in ('case_control', 'full_ehr'), \
         f"mode must be 'case_control' or 'full_ehr', got '{mode}'"
@@ -79,28 +105,45 @@ def build_samples(ehr_out: pd.DataFrame,
     samples = []
 
     for _, row in ehr_out.iterrows():
-        person_id  = row['person_id']
+        person_id = row['person_id']
+
+        # ── Index date ────────────────────────────────────────────────────────
         index_date = row.get('indexDate', pd.NaT)
-        if pd.isna(index_date):
+        try:
+            if pd.isna(index_date):
+                index_date = None
+        except (TypeError, ValueError):
             index_date = None
+        if index_date is not None:
+            index_date = pd.to_datetime(index_date, errors='coerce')
+            if pd.isna(index_date):
+                index_date = None
 
-        # Label
+        # ── Label ─────────────────────────────────────────────────────────────
         if mode == 'case_control':
-            label = float(row['label'])
+            # Accept either 'label' column (already cleaned) or 'caco' raw
+            if 'label' in row.index:
+                label = float(row['label'])
+            else:
+                label = clean_label(row.get('caco', np.nan))
         else:
-            label = 0.0   # placeholder — not used in full_ehr training
+            label = 0.0   # placeholder — full_ehr training uses no label
 
+        # ── Visit data ────────────────────────────────────────────────────────
         visit_dates  = row['visit_dates']
         visit_tokens = row['visit_tokens']
 
-        # Metadata columns (may not exist in all pipelines)
-        visit_dates_meta              = row.get('visit_dates_meta', [])
-        visit_token_list              = row.get('visit_token_list', [])
-        visit_source_concept_names    = row.get('visit_source_concept_names', [])
-        visit_condition_source_values = row.get('visit_condition_source_values', [])
-        visit_phecodes                = row.get('visit_phecodes', [])
-        visit_phedescriptions         = row.get('visit_phedescriptions', [])
-        visit_phegroups               = row.get('visit_phegroups', [])
+        # Optional metadata columns — safe fallback to empty lists
+        def _safe(col):
+            v = row.get(col, [])
+            return v if isinstance(v, list) else []
+
+        visit_token_list              = _safe('visit_token_list')
+        visit_source_concept_names    = _safe('visit_source_concept_names')
+        visit_condition_source_values = _safe('visit_condition_source_values')
+        visit_phecodes                = _safe('visit_phecodes')
+        visit_phedescriptions         = _safe('visit_phedescriptions')
+        visit_phegroups               = _safe('visit_phegroups')
 
         new_visit_tokens = []
         new_visit_meta   = []
@@ -110,34 +153,50 @@ def build_samples(ehr_out: pd.DataFrame,
             toks     = visit_tokens[i]
             visit_dt = pd.to_datetime(dt_str, errors='coerce')
 
+            # ── Time bucket assignment ─────────────────────────────────────
             if mode == 'case_control' and index_date is not None \
                     and not pd.isna(visit_dt):
                 days_to_index = (index_date - visit_dt).days
                 time_tok      = make_time_bucket(days_to_index)
             else:
-                # full_ehr mode: no relative timing, use calendar year instead
                 days_to_index = np.nan
                 time_tok      = 'TIME_UNKNOWN'
 
-            # Per-token metadata
+            # ── Per-token metadata ─────────────────────────────────────────
             token_meta = {}
             if i < len(visit_token_list):
-                for j, tok in enumerate(visit_token_list[i]):
+                visit_tl = visit_token_list[i] if isinstance(
+                    visit_token_list[i], list) else []
+                for j, tok in enumerate(visit_tl):
                     if tok not in token_meta:
-                        def _get(lst, j, default='UNK'):
-                            return lst[j] if j < len(lst) else default
+                        def _get(lst, idx, default='UNK'):
+                            try:
+                                return lst[idx] if idx < len(lst) else default
+                            except (TypeError, IndexError):
+                                return default
+                        scn = visit_source_concept_names[i] \
+                              if i < len(visit_source_concept_names) else []
+                        csv = visit_condition_source_values[i] \
+                              if i < len(visit_condition_source_values) else []
+                        phc = visit_phecodes[i] \
+                              if i < len(visit_phecodes) else []
+                        phd = visit_phedescriptions[i] \
+                              if i < len(visit_phedescriptions) else []
+                        phg = visit_phegroups[i] \
+                              if i < len(visit_phegroups) else []
                         token_meta[tok] = {
-                            'source_concept_name'   : _get(visit_source_concept_names[i],    j),
-                            'condition_source_value': _get(visit_condition_source_values[i],  j),
-                            'phecode'               : _get(visit_phecodes[i],                 j),
-                            'phedescription'        : _get(visit_phedescriptions[i],          j),
-                            'phegroup'              : _get(visit_phegroups[i],                j),
+                            'source_concept_name'   : _get(scn, j),
+                            'condition_source_value': _get(csv, j),
+                            'phecode'               : _get(phc, j),
+                            'phedescription'        : _get(phd, j),
+                            'phegroup'              : _get(phg, j),
                         }
 
             new_visit_tokens.append([time_tok] + toks)
             new_visit_meta.append({
                 'visit_date'   : dt_str,
-                'days_to_index': None if pd.isna(days_to_index) else int(days_to_index),
+                'days_to_index': (None if pd.isna(days_to_index)
+                                  else int(days_to_index)),
                 'time_bucket'  : time_tok,
                 'token_meta'   : token_meta,
             })
@@ -147,10 +206,12 @@ def build_samples(ehr_out: pd.DataFrame,
             'visit_tokens': new_visit_tokens,
             'visit_meta'  : new_visit_meta,
             'label'       : label,
-            'indexDate'   : (None if index_date is None
-                             else index_date.date().isoformat()
-                             if hasattr(index_date, 'date') else str(index_date)),
-            'mode'        : mode,
+            'indexDate'   : (
+                None if index_date is None
+                else index_date.date().isoformat()
+                if hasattr(index_date, 'date') else str(index_date)
+            ),
+            'mode': mode,
         })
 
     return samples
